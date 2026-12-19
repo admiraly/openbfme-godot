@@ -101,8 +101,8 @@ GHPR_TOP = frozenset({".github", "CONTRIBUTING.md"})
 # the public main's top level (the sync recipe: the archive sha's tree without archive/, plus the README line; a PRIVACY.md is not carried any more, PR #34); anything else is refused. ONLINE-2: services/
 # (the online relay and lobby service source) is public by the owner's decision of 2026-10-11; its secrets come from the environment at deploy time.
 # BFME2MODE-0: AGENTS.md (the game-editions contributor rules) is public by the owner's decision of 2026-10-29
-# REVIEW.md, .greptile/ and .macroscope/ (the review bots' shared rules) are public by the owner's decision of 2026-11-03
-PUBLIC_TOP = frozenset({".gitattributes", ".gitignore", ".gitmodules", ".greptile", ".macroscope", "AGENTS.md", "CLAUDE.md", "LICENSE",
+# REVIEW.md and .cirdan/ (Cirdan's review policy replacing Greptile/Macroscope) are public by the owner's decision of 2026-12-19
+PUBLIC_TOP = frozenset({".cirdan", ".gitattributes", ".gitignore", ".gitmodules", "AGENTS.md", "CLAUDE.md", "LICENSE",
                         "NOTICE", "README.md", "REVIEW.md", "build.bat", "docs", "engine", "godot", "launcher", "pytest.ini",
                         "run_tests.bat", "services", "tools"} | GHPR_TOP)
 PRIVATE_DIRS = frozenset({"workspace", "archive", "reference", "references"})
@@ -914,7 +914,11 @@ def content_hits(name: str, data: bytes, rules, templates: dict[str, tuple[Path,
         return denylist_hits(name, data.decode("utf-8"), rules, check_path=False)
     meta = None
     if audit_package.stream_kind(data) == "gzip":
-        meta = gzip_header_fields(data)
+        try:
+            meta = gzip_header_fields(data)
+        except zlib.error:
+            # Scan the raw bytes too. Audit.blob reports malformed streams.
+            return denylist_hits(name, None, rules, check_path=False, data=data)
     elif audit_package.stream_kind(data) or data[:4] == audit_package.PCK_MAGIC:
         meta = b""   # bzip2 / xz carry no names; a pack's directory holds only the entry names (checked as names) and zero padding
     elif audit_package.is_tar(data):
@@ -1024,6 +1028,14 @@ class SyncAudit(audit_package.Audit):
                 self.problems += content_hits(name, data, self.rules, self.templates)
 
     commit_gate_paths = True   # the public source tree: the commit gate's developer-path rule (audit_package.Audit, DEVPORT-6)
+
+    def stream_type(self, name: str, data: bytes, depth: int) -> str | None:
+        kind = super().stream_type(name, data, depth)
+        # Random signatures can start with gzip magic. RFC 1952 requires method 8.
+        if kind == "gzip" and data[2:3] != b"\x08" and is_detached_signature(
+                name, data, depth, name.rsplit(":", 1)[0] in self.payload_tar_containers):
+            return None
+        return kind
 
     def blob(self, name: str, data: bytes, depth: int = 0) -> None:
         if len(data) >= 2 and data[0] & 0x0F == 8 and data[0] >> 4 <= 7 and (data[0] << 8 | data[1]) % 31 == 0:
